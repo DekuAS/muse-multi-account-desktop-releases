@@ -1,0 +1,58 @@
+name: Publish Ruang Muse Android
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/publish-android.yml"
+      - "android/latest.json"
+      - "android/*.apk.b64"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-ruang-muse-android
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: apk
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, hashlib, json, os, re
+          from pathlib import Path
+          m = json.loads(Path("android/latest.json").read_text())
+          version, apk, encoded = m["version"], m["apk"], m["encoded"]
+          if not re.fullmatch(r"\d+\.\d+\.\d+", version): raise SystemExit("Versi tidak valid")
+          if apk != f"ruang-muse-{version}.apk": raise SystemExit("Nama APK tidak cocok")
+          if encoded != f"{apk}.b64": raise SystemExit("Nama file encoded tidak cocok")
+          data = base64.b64decode(Path("android", encoded).read_bytes())
+          if hashlib.sha256(data).hexdigest() != m["sha256"]: raise SystemExit("SHA-256 tidak cocok")
+          Path(apk).write_bytes(data)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"version={version}\ntag=v{version}\napk={apk}\n")
+          PY
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.apk.outputs.version }}
+          TAG: ${{ steps.apk.outputs.tag }}
+          APK: ${{ steps.apk.outputs.apk }}
+        run: |
+          set -euo pipefail
+          title="Ruang Muse $VERSION"
+          notes="Ruang Muse Android $VERSION. Pasang menimpa versi sebelumnya; sesi akun tetap tersimpan. Android akan meminta konfirmasi installer."
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --repo "$GITHUB_REPOSITORY" --clobber
+            existing="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""')"
+            if [ -z "$existing" ]; then
+              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$title" --notes "$notes" --latest
+            else
+              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$title" --latest
+            fi
+          else
+            gh release create "$TAG" "$APK" --repo "$GITHUB_REPOSITORY" --title "$title" --notes "$notes" --latest
+          fi
